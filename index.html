@@ -189,8 +189,10 @@ function day(w,n){
 }
 
 /* state */
-let LOG={}, store=null, db=null;
-const LSKEY="road-to-20-log-v2", WKKEY="road-to-20-week";
+// To sync ticks between devices, paste your Google Apps Script web app URL between the quotes.
+const SYNC_URL="";
+const LSKEY="road-to-20-log-v3", OLDKEY="road-to-20-log-v2", WKKEY="road-to-20-week";
+let LOG={};
 const key=(p,w,n)=>`${p}-w${w}-d${n}`;
 const todayIso=(()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`})();
 let week=1;
@@ -225,36 +227,46 @@ document.getElementById("next").onclick=()=>go(week+1);
 document.getElementById("chips").addEventListener("click",e=>{const c=e.target.closest(".chip");if(c)go(+c.dataset.w)});
 
 function setStatus(t){document.getElementById("status").textContent=t}
-const pending={};
-async function save(k){
-  const v=LOG[k];
-  if(store!=="db"){try{localStorage.setItem(LSKEY,JSON.stringify(LOG))}catch(e){};return}
-  if(pending[k]){pending[k].again=true;return}
-  pending[k]={again:false};
-  try{v&&v.done?await db.doc("log/"+k).set({...v}):await db.doc("log/"+k).delete();setStatus("Saved. You both see the same ticks.")}
-  catch(e){setStatus("Couldn't save that tick. Ask Savannah to give you edit access to this page.")}
-  const again=pending[k].again;delete pending[k];if(again)save(k);
+function saveLocal(){try{localStorage.setItem(LSKEY,JSON.stringify(LOG))}catch(e){}}
+function loadLocal(){
+  try{LOG=JSON.parse(localStorage.getItem(LSKEY)||localStorage.getItem(OLDKEY)||"{}")||{}}catch(e){LOG={}}
+  for(const k in LOG){if(LOG[k].t==null)LOG[k].t=1}
 }
-document.getElementById("days").addEventListener("change",e=>{
+async function push(k){
+  const l=LOG[k];if(!l)return;
+  const r=await fetch(SYNC_URL,{method:"POST",body:JSON.stringify({key:k,done:!!l.done,date:l.date||"",t:l.t||Date.now()})});
+  if(!r.ok)throw new Error("http "+r.status);
+}
+async function pull(){
+  const r=await fetch(SYNC_URL+"?action=list");
+  if(!r.ok)throw new Error("http "+r.status);
+  const j=await r.json(),remote={};let changed=false;
+  for(const row of j.rows||[]){
+    remote[row.key]=row;const l=LOG[row.key];
+    if(!l||(row.t||0)>(l.t||0)){LOG[row.key]={done:!!row.done,date:row.date||"",t:row.t||0};changed=true}
+  }
+  for(const k in LOG){const r2=remote[k];if(!r2||(LOG[k].t||0)>(r2.t||0))await push(k)}
+  saveLocal();if(changed)render();
+}
+async function syncNow(){
+  if(!SYNC_URL)return;
+  try{await pull();setStatus("Synced. You both see each other's ticks.")}
+  catch(e){setStatus("Can't reach the sync sheet right now. Ticks are saved on this device and will sync later.")}
+}
+document.getElementById("days").addEventListener("change",async e=>{
   const k=e.target.dataset.k;if(!k)return;
-  if(e.target.type==="checkbox"){if(e.target.checked)LOG[k]={done:true,date:todayIso};else delete LOG[k];}
-  else if(e.target.type==="date"){LOG[k]={...LOG[k],date:e.target.value};}
-  render();save(k);
+  const now=Date.now();
+  if(e.target.type==="checkbox"){LOG[k]=e.target.checked?{done:true,date:todayIso,t:now}:{done:false,date:"",t:now};}
+  else if(e.target.type==="date"){LOG[k]={...LOG[k],date:e.target.value,t:now};}
+  saveLocal();render();
+  if(!SYNC_URL)return;
+  try{await push(k);setStatus("Saved and synced.")}
+  catch(err){setStatus("Saved on this device. The sync sheet couldn't be reached; it will sync next time you open the page.")}
 });
 
-function useLocal(msg){store="local";try{LOG=JSON.parse(localStorage.getItem(LSKEY)||"{}")||{}}catch(e){LOG={}};setStatus(msg);render();}
-
-render();
-(async()=>{
-  const api=window.claude&&window.claude.use?await window.claude.use("db").catch(()=>null):null;
-  if(!api){useLocal("Ticks are saved on this device only.");return}
-  db=api;store="db";
-  const timer=setTimeout(()=>setStatus("Can't reach the shared ticks yet. They'll sync once connected."),10000);
-  db.collection("log").onSnapshot(snap=>{
-    if(!snap.metadata.fromCache){clearTimeout(timer);setStatus("Ticks are shared between you both.")}
-    const next={};snap.docs.forEach(d=>{const v=d.data();if(v)next[d.id]={...v}});LOG=next;render();
-  },err=>{clearTimeout(timer);useLocal("Shared ticks unavailable right now. Saving on this device.")});
-})();
+loadLocal();render();
+if(SYNC_URL){setStatus("Syncing…");syncNow();document.addEventListener("visibilitychange",()=>{if(!document.hidden)syncNow()});}
+else setStatus("Ticks are saved on this device only.");
 </script>
 
 </body>
